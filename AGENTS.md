@@ -1,6 +1,6 @@
 # Notes for agents working on gbos-x86
 
-Read `README.md` (what/how) and `HANDOFF.md` (chronological log of every bug and fix) first.
+Read `README.md` (what/how), `HANDOFF.md` (chronological log of every bug and fix), and `docs/apple-t2.md` (Apple T2 current state and handover notes) first.
 
 ## Hard rules
 - **Never erase the user's NVMe without them typing the serial on the laptop.** Don't add bypasses.
@@ -51,6 +51,12 @@ Read `README.md` (what/how) and `HANDOFF.md` (chronological log of every bug and
   `kernel/isa_emu_patch/build.sh`. Modules for kernel #29 must come from the same tree.
 - Emulator test: `kernel/isa_emu_test/run_qemu.py <bzImage>` must print `ISA_EMU_TEST_PASS`.
 - Shell syntax checks: `sh -n usb/hook.sh usb/install.sh usb/stage0_init.sh usb/apex_patch.sh`.
+
+## State & Handover Tracking
+- **Update the repo's state recording after every round of interactions** (code/config changes, log analysis, hardware test feedback, or USB staging) before wrapping up:
+  - Update the **Handover: Current State & Next Steps** section in `docs/apple-t2.md` (for Apple T2 / MacBook Air work) with the latest verified vs. pending state, findings, open issues, and next steps.
+  - Add or update a dated entry in `HANDOFF.md` for anything learned, changed, or tested, explicitly distinguishing **host-tested** from **hardware-verified**.
+  - Keep these updates committed on the working branch so another AI session can resume directly from the repo with zero lost context.
 
 ## Commits
 End messages with `Co-Authored-By: Example Model <noreply@example.com>` (replace example names with your model's name and provider url, example: "Big Pickle Free <noreply@opencode.ai>"). Add a dated line to
