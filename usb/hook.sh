@@ -1210,6 +1210,56 @@ gbos_virtual_lid_config() {
   log "hook: virtual lid switch (open) queued: $_vl_why"
 }
 
+# Apple T2 Macs (PCI 106b:1801, e.g. MacBookAir8,1): ACPI S3 (deep) suspend hangs ~8 s on
+# Titan Ridge Thunderbolt xHCI (06:00.0) on resume, t2bce_vhci disconnects the internal
+# keyboard/trackpad (usb 5-5), and Google's excluded-input-devices.xml ignores ACPI "Power Button"
+# wakeup events — trapping Android in a black-screen S3 loop where pressing keys or the power
+# button cannot wake the display.
+# T2_SLEEP=screen_off (default/auto): hold a kernel wake lock (gbos_t2_nosleep) so Android turns
+#   the screen off and idles CPUs cleanly without entering ACPI S3; any key, trackpad, or lid
+#   open wakes instantaneously.
+# T2_SLEEP=s2idle: allow suspend using s2idle (experimental; writes /sys/power/mem_sleep).
+# T2_SLEEP=s3|deep|off: leave kernel ACPI S3 untouched (for testing real S3).
+gbos_t2_sleep_config() {
+  GBOS_T2_SLEEP_BOOT=
+  _t2s_sys=${SYSFS:-/sys}
+  _t2s_found=0
+  for _t2s_d in "$_t2s_sys"/bus/pci/devices/*; do
+    [ -r "$_t2s_d/vendor" ] && [ -r "$_t2s_d/device" ] || continue
+    case "$(cat "$_t2s_d/vendor" 2>/dev/null):$(cat "$_t2s_d/device" 2>/dev/null)" in
+      0x106b:0x1801|0x106B:0x1801) _t2s_found=1; break ;;
+    esac
+  done
+  [ "$_t2s_found" = 1 ] || return 0
+  _t2s_mode=${T2_SLEEP:-auto}
+  case "$_t2s_mode" in
+    auto|screen_off)
+      if [ -w "$_t2s_sys/power/wake_lock" ]; then
+        echo gbos_t2_nosleep > "$_t2s_sys/power/wake_lock" 2>/dev/null || true
+      fi
+      GBOS_T2_SLEEP_BOOT="    write /sys/power/wake_lock gbos_t2_nosleep"
+      log "hook: apple t2 sleep: holding kernel wake lock gbos_t2_nosleep (T2_SLEEP=$_t2s_mode; screen-off idle, no ACPI S3)"
+      ;;
+    s2idle)
+      if [ -w "$_t2s_sys/power/mem_sleep" ]; then
+        echo s2idle > "$_t2s_sys/power/mem_sleep" 2>/dev/null || true
+      fi
+      GBOS_T2_SLEEP_BOOT="    write /sys/power/mem_sleep s2idle"
+      log "hook: apple t2 sleep: mem_sleep=s2idle (T2_SLEEP=s2idle; experimental)"
+      ;;
+    s3|deep|off)
+      log "hook: apple t2 sleep: wake lock disabled (T2_SLEEP=$_t2s_mode; kernel ACPI S3 active)"
+      ;;
+    *)
+      if [ -w "$_t2s_sys/power/wake_lock" ]; then
+        echo gbos_t2_nosleep > "$_t2s_sys/power/wake_lock" 2>/dev/null || true
+      fi
+      GBOS_T2_SLEEP_BOOT="    write /sys/power/wake_lock gbos_t2_nosleep"
+      log "hook: apple t2 sleep: T2_SLEEP='$_t2s_mode' unknown, defaulting to screen_off (gbos_t2_nosleep)"
+      ;;
+  esac
+}
+
 # System updater (usb/sysupdate.sh, docs/system-update.md). Two optional parts of gbos.rc:
 #  - while an update is being tried (gbos/update/state says phase=trying): mark that Android was reached (stage0 then never rolls a new
 #    Google build back on its own, /data may be upgraded) and, a minute after boot_completed, record the boot as good (update/boot-ok).
@@ -1528,6 +1578,7 @@ fi
   GBOS_ROTATION_OVERRIDE_PROP=
   GBOS_VIRTUAL_LID_START=
   GBOS_VIRTUAL_LID_SERVICE=
+  GBOS_T2_SLEEP_BOOT=
   GBOS_CAMERA_CAPTURE_START=
   GBOS_CAMERA_CAPTURE_SENSOR=${CAMERA_CAPTURE_SENSOR:-ov5675}
   if [ "${CAMERA_CAPTURE_PROBE:-0}" = 1 ] && [ "${FROM:-}" = stick ] &&
@@ -1563,6 +1614,7 @@ fi
   fi
   gbos_tablet_mode_config
   gbos_virtual_lid_config
+  gbos_t2_sleep_config
   gbos_sysupdate_rc
   gbos_thermal_hal_select
   gbos_ath11k_wifi_tuning
@@ -1771,6 +1823,7 @@ on boot
     setprop persist.zygote.zygote_next.start_on_boot false
     start gbos_nativezygote
 $GBOS_VIRTUAL_LID_START
+$GBOS_T2_SLEEP_BOOT
 on property:sys.boot_completed=1
 $GBOS_DRM_DEBUG_STOP
 $GBOS_KVM_TRACE_STOP
