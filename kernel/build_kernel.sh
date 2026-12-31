@@ -26,11 +26,12 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 JOBS=${2:-$(nproc)}
 VOL=${GBOS_KERNEL_VOLUME:-gbos-ksrc}
-C=${CLANG_DIR:-/build/inputs/clang-r584948c}
+C=${CLANG_DIR:-}
 
 # The base config: the one embedded in the shipped kernel, unless one is given.
 BASE=${1:-}
-W=$(mktemp -d "${TMPDIR:-/tmp}/kcfg.XXXXXX"); trap 'rm -rf "$W"' EXIT
+mkdir -p "$ROOT/build"
+W=$(mktemp -d "$ROOT/build/kcfg.XXXXXX"); trap 'rm -rf "$W"' EXIT
 if [ -z "$BASE" ]; then
   BASE=$W/base.config
   python3 "$ROOT/tools/extract_ikconfig.py" "$ROOT/usb/out/BOOTX64.EFI" > "$BASE" \
@@ -44,8 +45,14 @@ fi
 
 docker run --rm -i --platform linux/amd64 -v "$VOL":/build -v "$ROOT":/host:ro -v "$W":/cfg gbos-kbuild bash -s <<EOF
 set -e
-[ -x $C/bin/clang-22 ] || { echo "missing clang-22 in $C (set CLANG_DIR to an installed toolchain)" >&2; exit 1; }
-export PATH=$C/bin:\$PATH LD_LIBRARY_PATH=$C/lib:\$LD_LIBRARY_PATH
+C="${C}"
+if [ -z "\$C" ]; then
+  if [ -x /build/inputs/clang-r584948c/bin/clang-22 ]; then C=/build/inputs/clang-r584948c
+  elif [ -x /build/inputs/clang-r584948b/bin/clang-22 ]; then C=/build/inputs/clang-r584948b
+  else C=/build/inputs/clang-r584948b; fi
+fi
+[ -x "\$C/bin/clang-22" ] || { echo "missing clang-22 in \$C (set CLANG_DIR to an installed toolchain)" >&2; exit 1; }
+export PATH="\$C/bin:\$PATH" LD_LIBRARY_PATH="\$C/lib:\$LD_LIBRARY_PATH"
 # KernelSU reads its version from its own git checkout; the volume's files are root's, the
 # checkout on the host is not, so git would refuse it without this.
 git config --global --add safe.directory /build/inputs/KernelSU
@@ -78,6 +85,7 @@ python3 /host/kernel/isa_emu_patch/camera_7320.py /build/src
 P=/host/kernel/kernelsu sh /host/kernel/kernelsu/apply.sh | tail -2
 P=/host/kernel/surface sh /host/kernel/surface/apply.sh
 P=/host/kernel/max98390 sh /host/kernel/max98390/apply.sh
+P=/host/kernel/t2linux sh /host/kernel/t2linux/apply.sh
 
 # 2. the config
 cp /cfg/base.config /build/out/.config
@@ -86,19 +94,20 @@ cp /build/out/.config.new /build/out/.config
 /build/src/scripts/config --file /build/out/.config \\
   --set-str CMDLINE "\$(cat /host/kernel/isa_emu_patch/generic_cmdline.txt)" \\
   --set-str INITRAMFS_SOURCE ""
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 olddefconfig > /dev/null
+make -C /build/src O=/build/out ARCH=x86_64 LLVM="\$C/bin/" CC="\$C/bin/clang-22" olddefconfig > /dev/null
+python3 /host/kernel/configure_whl.py --check /build/out/.config
 
 # 3. the kernel and the modules
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 -j$JOBS bzImage modules
+make -C /build/src O=/build/out ARCH=x86_64 LLVM="\$C/bin/" CC="\$C/bin/clang-22" -j$JOBS bzImage modules
 
 # 4. the stage0 initramfs (busybox + init + the modules stage0 loads) and the kernel with it
 rm -rf /build/modroot_all
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 \\
+make -C /build/src O=/build/out ARCH=x86_64 LLVM="\$C/bin/" CC="\$C/bin/clang-22" \\
   modules_install INSTALL_MOD_PATH=/build/modroot_all INSTALL_MOD_STRIP=1 > /dev/null
 sh /host/kernel/make_stage0_initramfs.sh /build/modroot_all /build/out/gbos_stage0.cpio
 /build/src/scripts/config --file /build/out/.config --set-str INITRAMFS_SOURCE /build/out/gbos_stage0.cpio
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 olddefconfig > /dev/null
-make -C /build/src O=/build/out ARCH=x86_64 LLVM=$C/bin/ CC=$C/bin/clang-22 -j$JOBS bzImage
+make -C /build/src O=/build/out ARCH=x86_64 LLVM="\$C/bin/" CC="\$C/bin/clang-22" olddefconfig > /dev/null
+make -C /build/src O=/build/out ARCH=x86_64 LLVM="\$C/bin/" CC="\$C/bin/clang-22" -j$JOBS bzImage
 echo "BUILD OK"
 EOF
 

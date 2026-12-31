@@ -127,6 +127,22 @@ say "=============================================================="
 
 # Everything this needs must be on the stick before anything is touched.
 STICKDISK=$(basename $(readlink -f /sys/class/block/${DEV##*/}/..))
+# findfs_not_stick LABEL: find a partition with LABEL that is NOT on the installer stick ($STICKDISK).
+# Persistent USB sticks carry their own GBOSSYS/GBOS_META/GBOS_DATA partitions; ignore them so they
+# never masquerade as an existing internal install or skip creating dual-boot metadata.img.
+findfs_not_stick() {
+  for _p in /sys/class/block/*; do
+    [ -f "$_p/partition" ] || continue
+    _n=${_p##*/}
+    _pd=$(basename "$(readlink -f "$_p/.." 2>/dev/null)" 2>/dev/null)
+    [ -n "$STICKDISK" ] && [ "$_pd" = "$STICKDISK" ] && continue
+    [ -b "/dev/$_n" ] || continue
+    case "$(tool blkid "/dev/$_n" 2>/dev/null)" in
+      *" LABEL=\"$1\""*) echo "/dev/$_n"; return 0;;
+    esac
+  done
+  return 1
+}
 EFIPART=$(tool sfdisk -d /dev/$STICKDISK 2>/dev/null | awk 'toupper($0) ~ /TYPE=C12A7328-F81F-11D2-BA4B-00A0C93EC93B/ {print $1; exit}')
 [ -b "$EFIPART" ] || EFIPART=$(findfs LABEL=GBOS_EFI 2>/dev/null)
 [ -b "$EFIPART" ] || EFIPART=$(findfs LABEL=EFI 2>/dev/null)
@@ -134,10 +150,11 @@ EFIPART=$(tool sfdisk -d /dev/$STICKDISK 2>/dev/null | awk 'toupper($0) ~ /TYPE=
 mkdir -p /mnt/stickefi && mount -t vfat -o ro $EFIPART /mnt/stickefi 2>/dev/null \
   || die "cannot mount the stick's EFI partition ($EFIPART)"
 KERNEL=""
-for k in /mnt/stickefi/EFI/gbos/BOOTX64.EFI /mnt/stickefi/EFI/gbos86/BOOTX64.EFI /mnt/stickefi/EFI/BOOT/BOOTX64.EFI /gbos/EFI/BOOT/BOOTX64.EFI $G/../EFI/BOOT/BOOTX64.EFI; do
+for k in /gbos/EFI/gbos86/BOOTX64.EFI $G/../EFI/gbos86/BOOTX64.EFI /mnt/stickefi/EFI/gbos/BOOTX64.EFI /mnt/stickefi/EFI/gbos86/BOOTX64.EFI /mnt/stickefi/EFI/BOOT/BOOTX64.EFI /gbos/EFI/BOOT/BOOTX64.EFI $G/../EFI/BOOT/BOOTX64.EFI; do
   [ -f "$k" ] && KERNEL="$k" && break
 done
 [ -f "$KERNEL" ] || die "missing EFI/BOOT/BOOTX64.EFI on the stick's EFI partition"
+say "Kernel source: $KERNEL ($(($(stat -c %s "$KERNEL" 2>/dev/null || echo 0) / 1048576)) MB)"
 # Cache the kernel in RAM and unmount the EFI partition so it does not keep the target disk busy
 mkdir -p /tmp && cp "$KERNEL" /tmp/BOOTX64.EFI && KERNEL=/tmp/BOOTX64.EFI
 umount /mnt/stickefi 2>/dev/null || true
@@ -200,8 +217,9 @@ gp_delete() { # partition node: remove it from the GPT (its contents stay on the
   [ -n "$_gn" ] && tool sfdisk --force --no-reread --delete $_gd $_gn >> $L/install.log 2>&1 && tool partx -d --nr $_gn $_gd >/dev/null 2>&1
   gp_rescan $_gd
 }
+gp_findfs() { type findfs_not_stick >/dev/null 2>&1 && findfs_not_stick "$1" || findfs "LABEL=$1" 2>/dev/null; }
 grow_resume() {
-  _o=$(findfs LABEL=GBOSOLD 2>/dev/null); _n=$(findfs LABEL=GBOSNEW 2>/dev/null); _s=$(findfs LABEL=GBOSSYS 2>/dev/null)
+  _o=$(gp_findfs GBOSOLD); _n=$(gp_findfs GBOSNEW); _s=$(gp_findfs GBOSSYS)
   [ -n "$_o$_n" ] || return 0
   if [ -z "$_s" ] && [ -n "$_n" ] && [ -n "$_o" ]; then
     # GBOSNEW was complete and checked before the old one became GBOSOLD
@@ -219,7 +237,7 @@ grow_gbossys() {
   [ $_ss -lt $(( GROW_PART - 2097152 )) ] || return 0          # already about 12 GiB
   _gib=$(( _ss / 2097152 ))
   [ "${GROW_GBOSSYS:-1}" = 0 ] && { say "  GBOSSYS is $_gib GiB (GROW_GBOSSYS=0: not grown)"; return 0; }
-  _d=$(gp_disk $1); _data=$(findfs LABEL=GBOS_DATA 2>/dev/null)
+  _d=$(gp_disk $1); _data=$(gp_findfs GBOS_DATA)
   [ -n "$_data" ] && [ "$(gp_disk $_data)" = "$_d" ] || { say "  GBOSSYS is $_gib GiB; no GBOS_DATA on the same disk to take room from: not grown"; return 0; }
   _dn=$(gp_sys $_data partition); _ds=$(gp_sys $_data start); _dz=$(gp_sys $_data size)
   # room already made by an Update that lost power: a 12 GiB partition named GBOSSYS that is not $1, or free space right after GBOS_DATA
@@ -287,9 +305,9 @@ grow_gbossys() {
 }
 # <<< grow_gbossys
 grow_resume
-NSYS=$(findfs LABEL=GBOSSYS 2>/dev/null)
+NSYS=$(findfs_not_stick GBOSSYS)
 NEFI=$(internal_efi $NSYS)
-NDATA=$(findfs LABEL=GBOS_DATA 2>/dev/null)
+NDATA=$(findfs_not_stick GBOS_DATA)
 if [ -z "$ACTION" ] && [ -n "$NSYS" ] && [ -n "$NDATA" ]; then
   # An install exists: never erase it just because the stick was left in. Ask.
   say "Found an existing gbOS86 install on the internal disk."
@@ -317,7 +335,7 @@ if [ "$ACTION" = logs ]; then
   fat_off poweroff
 fi
 if [ "${ACTION:-install}" = update ]; then
-  NSYS=$(findfs LABEL=GBOSSYS 2>/dev/null)
+  NSYS=$(findfs_not_stick GBOSSYS)
   NEFI=$(internal_efi $NSYS)
   [ -n "$NSYS" ] && [ -n "$NEFI" ] || die "no gbos install on the internal disk (GBOSSYS/EFI not found)"
   mkdir -p /mnt/nsys /mnt/nefi
@@ -327,7 +345,7 @@ if [ "${ACTION:-install}" = update ]; then
   # (not labelled GBOS_EFI) without that file is some other OS's: never write to it.
   # An update that replaced the kernel in place (no room for two on a small ESP) and lost power can leave EFI/gbos86 without it.
   SHARED_EFI=0; [ -f /mnt/nefi/EFI/gbos86/BOOTX64.EFI ] || [ -d /mnt/nefi/EFI/gbos86 ] && SHARED_EFI=1
-  [ "$NEFI" = "$(findfs LABEL=GBOS_EFI 2>/dev/null)" ] || [ $SHARED_EFI = 1 ] || die "$NEFI is not a gbOS86 EFI partition (no EFI/gbos86/BOOTX64.EFI); nothing was changed"
+  [ "$NEFI" = "$(findfs_not_stick GBOS_EFI)" ] || [ $SHARED_EFI = 1 ] || die "$NEFI is not a gbOS86 EFI partition (no EFI/gbos86/BOOTX64.EFI); nothing was changed"
   say "Saving the installed system's logs to the stick (gbos/logs/boot-$N/nvme-logs) ..."
   save_logs /mnt/nsys/gbos 3
   # Which system sets: the stick's and the installed one (seq, Google build, commit). Refuse an older Google build over a newer one:
@@ -502,7 +520,9 @@ case $T in
     ;;
   *)
     KIND=NVMe
-    MODEL=$(cat $CTRL/model 2>/dev/null | sed 's/ *$//'); SERIAL=$(cat $CTRL/serial 2>/dev/null | sed 's/^ *//; s/ *$//');;
+    MODEL=$(cat $CTRL/model 2>/dev/null | sed 's/ *$//'); SERIAL=$(cat $CTRL/serial 2>/dev/null | sed 's/^ *//; s/ *$//')
+    [ -n "$SERIAL" ] || SERIAL=$(tool sfdisk --disk-id $TD 2>/dev/null | sed 's/^ *//; s/ *$//')
+    [ -n "$SERIAL" ] || SERIAL="NVME-$T";;
 esac
 SIZE=$(( $(cat /sys/block/$T/size) * 512 )); GB=$(( SIZE / 1000000000 ))
 [ -n "$SERIAL" ] || die "cannot read the serial number of $T"
@@ -636,15 +656,15 @@ else
   # Nothing that exists is erased, reformatted or overwritten; everything is checked BEFORE the first write.
   say ""
   say "Dual-boot on $TD (existing partitions are kept) ..."
-  [ -z "$(findfs LABEL=GBOSSYS 2>/dev/null)$(findfs LABEL=GBOS_DATA 2>/dev/null)" ] \
+  [ -z "$(findfs_not_stick GBOSSYS)$(findfs_not_stick GBOS_DATA)" ] \
     || die "a gbOS86 install already exists on this machine: choose Update (keeps your data) or a full clean install, never a second dual-boot"
   tool sfdisk -d $TD 2>/dev/null | grep -q '^label: gpt' || die "dual-boot needs a GPT disk; $TD is not"
   # The EFI system partition: GPT type first (Windows labels it "SYSTEM", "ESP", "EFI" or nothing), the usual labels as a fallback.
   TARGET_EFI=$(tool sfdisk -d $TD 2>/dev/null | awk 'toupper($0) ~ /TYPE=C12A7328-F81F-11D2-BA4B-00A0C93EC93B/ {print $1; exit}')
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=EFI 2>/dev/null)
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=SYSTEM 2>/dev/null)
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=ESP 2>/dev/null)
-  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs LABEL=SYSTEM_DRV 2>/dev/null)
+  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs_not_stick EFI)
+  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs_not_stick SYSTEM)
+  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs_not_stick ESP)
+  [ -n "$TARGET_EFI" ] || TARGET_EFI=$(findfs_not_stick SYSTEM_DRV)
   [ -n "$TARGET_EFI" ] && [ -b "$TARGET_EFI" ] || die "no EFI system partition found on $TD"
   mkdir -p /mnt/nefi
   mount -t vfat -o ro $TARGET_EFI /mnt/nefi || die "cannot mount the EFI system partition $TARGET_EFI"
@@ -704,7 +724,7 @@ mkdir -p /mnt/nsys/gbos/logs
 [ "$INSTALL_MODE" = dualboot ] || mkdir -p /mnt/nefi/EFI/BOOT
 
 # If physical GBOS_META is absent (dualboot), create loopback metadata.img inside GBOSSYS
-if [ -z "$(findfs LABEL=GBOS_META 2>/dev/null)" ] && [ ! -f /mnt/nsys/gbos/metadata.img ]; then
+if [ -z "$(findfs_not_stick GBOS_META)" ] && [ ! -f /mnt/nsys/gbos/metadata.img ]; then
   say "Creating loopback metadata.img (64 MB ext4) inside GBOSSYS..."
   dd if=/dev/zero of=/mnt/nsys/gbos/metadata.img bs=1M count=64 2>/dev/null
   tool mke2fs -F -q -t ext4 -L GBOS_META /mnt/nsys/gbos/metadata.img >> $L/install.log 2>&1
@@ -832,8 +852,9 @@ done
 m1_finish
 say "Verification passed!"
 
-# Register Googlebook OS in motherboard UEFI NVRAM if efivarfs is supported
-if [ -d /sys/firmware/efi ]; then
+# Register Googlebook OS in motherboard UEFI NVRAM if efivarfs is supported (skip on Apple Macs:
+# Apple EFI v1.10 NVRAM should not be mutated from Linux; use rEFInd / Option boot picker instead).
+if [ -d /sys/firmware/efi ] && ! grep -qi apple /sys/class/dmi/id/sys_vendor 2>/dev/null; then
   mkdir -p /sys/firmware/efi/efivars 2>/dev/null || true
   modprobe -q efivarfs 2>/dev/null || true
   mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
@@ -862,6 +883,7 @@ if [ "$INSTALL_MODE" = dualboot ]; then
   fi
   for _p in $(ls /sys/block/$T | grep "^${T}p\?[0-9]"); do
     case "/dev/$_p" in "$TARGET_SYS"|"$TARGET_DATA"|"$TARGET_EFI") continue;; esac
+    case "$(tool blkid /dev/$_p 2>/dev/null)" in *'TYPE="apfs"'*|*'TYPE="hfsplus"'*) continue;; esac
     _mroot=$(mktemp -d)
     if mount /dev/$_p "$_mroot" 2>/dev/null || mount -t ext4 /dev/$_p "$_mroot" 2>/dev/null; then
       _grub_entry="
