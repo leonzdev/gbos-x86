@@ -2,15 +2,20 @@
 # Apple T2 Mac support (MacBookAir8,1 and other T2 Intel Macs): apply the 6.18 patchset from
 # t2linux/linux-t2-patches to the kernel source root (default /build/src). Idempotent.
 #
-# Differences from upstream 6.18.69 handled cleanly for AOSP android17-6.18 (6.18.21):
+# Source: https://github.com/t2linux/linux-t2-patches (branch 6.18, commit
+# cd1458d7a43ff99f27bb93ac0e8268ee17e4e1cc, 2026-12-29), GPL-2.0, authors as in each patch.
+#
+# Differences from upstream 6.18.x handled cleanly for AOSP android17-6.18 (6.18.21, commit 3938c8d9):
 #  - drivers/staging/{Kconfig,Makefile}: AOSP adds android/, so integrate t2bce directly instead of 1002.
 #  - 2008 (MBP15,1 4-lane quirk) and 8001/8002 (APFS driver) are omitted.
 #  - applesmc.c: backport 6.18.x stable workqueue leak fix in applesmc_create_key_backlight() so 3001-3009 apply cleanly.
 #  - hid-magicmouse.c: backport 6.18.x stable DOUBLE_REPORT_ID recursion guard (__magicmouse_raw_event) so 4001/4004 apply cleanly.
 #  - 4001-asahi-trackpad.patch is a 20-commit mbox, so split via git mailsplit and apply sequentially.
+#  - CVE-2026-161710: fix Apple 64-bit EFI properties get_all() UINTN stack corruption in x86-stub.c.
+#  - patch_t2audio_pcm.py: software ring + S16_LE/S32_LE -> BridgeOS S24_LE converter for Android's dras HAL.
 set -e
 P=${P:-/host/kernel/t2linux}
-PATCHDIR=${T2_PATCHDIR:-/host/build/linux-t2-patches}
+PATCHDIR=${T2_PATCHDIR:-$P/patches}
 SRC=${SRC:-/build/src}
 [ -d "$PATCHDIR" ] || { echo "t2linux: missing patch directory $PATCHDIR" >&2; exit 1; }
 cd "$SRC"

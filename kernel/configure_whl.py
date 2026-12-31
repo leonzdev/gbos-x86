@@ -13,9 +13,7 @@ import sys
 OVERRIDES = {
     'LOCALVERSION': '"-gbos-whl"', 'LOCALVERSION_AUTO': 'n',
     # Gen9.5 graphics: xe.ko only supports Gen12+, so build i915.
-    'DRM_I915': 'm', 'DRM_SIMPLEDRM': 'y', 'SYSFB_SIMPLEFB': 'y', 'FB_EFI': 'n',
-    # Avoid non-standard UEFI DXE memory attribute modification hangs (e.g. Apple T2 Macs).
-    'EFI_DXE_MEM_ATTRIBUTES': 'n',
+    'DRM_I915': 'm', 'DRM_SIMPLEDRM': 'y', 'SYSFB_SIMPLEFB': 'y',
     # Let rebuilt modules use any export (GBRUNCH found the trimmed list too small).
     'TRIM_UNUSED_KSYMS': 'n', 'MODULE_SIG_PROTECT': 'n', 'MODULE_SIG_PROTECT_LIST': '""',
     # No Rust toolchain is pinned here, so use the C binder like GBRUNCH.
