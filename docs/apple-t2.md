@@ -194,15 +194,16 @@ Earlier notes blamed the Thunderbolt xHCI (`0000:06:00.0`) and a missing NHI dri
 **On the stick since 2026-12-31:** kernel `#76` in `EFI/gbos86/`, `#75` in `EFI/gbos86-75/` (boot entry 4), the new `hook.sh` and `sleepdiag.sh`, and `T2_SLEEP=s3` and `SLEEP_DIAG=1` in `gbos.cfg`.
 
 **On the laptop:**
-1. Start the stick (entry 1 is kernel `#76`), then press `2` (Install or update) and `1` (Update). If `#76` does not start, nothing has been written: start the laptop from its own disk, or use entry 4 (`#75`) on the stick.
-2. Start the laptop from its own disk. Let it sleep for a minute, then wake it: once by opening the lid, once with a key, once with the power button. The screen should come on after about 3 s (an estimate).
+1. Start the stick (entry 1 is kernel `#76`). Type `2` and Enter (Install or update), then `1` and Enter (Update). The first menu waits 15 s and then starts the installed system without updating. Check that the screen shows a single `1`: last time it read `11` and cancelled. If `#76` does not start, nothing has been written: start the laptop from its own disk, or use entry 4 (`#75`) on the stick.
+2. Remove the stick and start the laptop from its own disk; do not test in live mode, where the system runs from the stick. Let the screen time out (10 minutes in `boot-4`, shorter if set in Settings). In `boot-4` S3 began 46 s after the screen went off. No log has a lid event yet, so whether closing the lid starts sleep is unknown. Let it sleep for a minute, then wake it: once by opening the lid, once with a key, once with the power button. The screen should come on after about 3 s (an estimate).
 3. Leave it asleep for 10 minutes or more with the lid open. The screen must stay dark.
 4. After a wake, check Wi-Fi, Bluetooth, sound, keyboard, trackpad and a USB-C device. While awake, press the power button once: the screen must go off and stay off.
-5. Start the stick again and press `2`, then `3` (Only save its logs).
+5. Start the stick again, type `2`, then `3` (Only save its logs). If the Mac did not wake, hold the power button until it is off and do this step next: only the last 3 boots are saved.
 
 **In the logs** (`nvme-logs`):
 - `stage0-dmesg.txt`: `hook: apple t2 sleep: ACPI S3 on (T2_SLEEP=s3)`. `NOT applied` instead means it fell back to `screen_off`; the line says why.
 - `kmsg.log`: `quirk: Thunderbolt controller stays in D0 for S3` at every sleep, `S3 wake source:` after it, and the time from `Low-level resume complete` to `PM: suspend exit` (was 10.2–10.7 s).
+- Every sleep must be `PM: suspend entry (deep)`. `T2_SLEEP=s3` does not select `deep` itself: it relies on the kernel's default, which a boot option such as `mem_sleep_default=s2idle` would change. No logged boot has one.
 - If the gap is still there, the per-device times in `kmsg.log` (first 5 sleeps) name the device, and `acpi/` has the methods it runs. Those tables are Apple's: never commit them.
 
 **Still unknown:**
