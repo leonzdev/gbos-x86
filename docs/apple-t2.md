@@ -207,6 +207,6 @@ The maintainer/user prefers **separate, focused PRs** rather than one large bran
 
 ### Local Build & Artifact Notes (Mac Host)
 - The kernel (`6.18.21-gbos-whl` `#75`) was built in Docker (`gbos-kbuild`, volume `gbos-ksrc`, Clang 22 at `/build/inputs/clang-r584948{b,c}/bin/clang-22`).
-- Outside git, local backups exist for the hardware-verified `#75` `BOOTX64.EFI`/`t2bce_audio.ko` (`MacBookAir8,1-build-backup/`) and extracted Broadcom Wi-Fi firmware (`MacBookAir8,1-brcm-firmware/`) in the parent scratch directory.
+- Outside git, local backups exist for the hardware-verified `#75` `BOOTX64.EFI`/`t2bce_audio.ko` (`MacBookAir8,1-build-backup/`) and extracted Broadcom Wi-Fi firmware (`MacBookAir8,1-brcm-firmware/`) in the parent directory alongside this repo.
 - **Always read FAT32 logs safely** (`LC_ALL=C dd conv=noerror,sync | LC_ALL=C tr -d '\000'`) and `sync && diskutil eject` before unplugging USB media.
 
