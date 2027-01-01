@@ -385,13 +385,14 @@ gbos_t2_mac() {
   return 1
 }
 
-# T2_SLEEP=s3 on such a Mac: what turns the screen on after S3. The kernel's "Power Button" input devices send KEY_WAKEUP after every
-# sleep, and Google's list makes Android ignore them (its own laptops report the button twice). Here they are the only thing that tells
-# Android about a wake, so gbos_ignore_input_devices takes them off the list; but first the kernel has to keep quiet when only an alarm
-# of Android's woke it (many times an hour): button.user_wake_only, kernel/t2linux/patches/9102. Sets GBOS_T2_S3_WAKE=1 when it does.
+# Real sleep on such a Mac (T2_SLEEP=auto or s3): what turns the screen on after S3. The kernel's "Power Button" input devices send
+# KEY_WAKEUP after every sleep, and Google's list makes Android ignore them (its own laptops report the button twice). Here they are the
+# only thing that tells Android about a wake, so gbos_ignore_input_devices takes them off the list; but first the kernel has to keep quiet
+# when only an alarm of Android's woke it (many times an hour): button.user_wake_only, kernel/t2linux/patches/9102. Sets
+# GBOS_T2_S3_WAKE=1 when it does.
 gbos_t2_s3_wake() {
   GBOS_T2_S3_WAKE=
-  case "${T2_SLEEP:-}" in s3|deep) ;; *) return 0 ;; esac
+  case "${T2_SLEEP:-auto}" in auto|s3|deep) ;; *) return 0 ;; esac
   gbos_t2_mac || return 0
   _t2w=${SYSFS:-/sys}/module/button/parameters/user_wake_only
   [ -w "$_t2w" ] || return 0
@@ -1242,9 +1243,9 @@ gbos_virtual_lid_config() {
 
 # Apple T2 Macs: sleep mode (T2_SLEEP in gbos.cfg, docs/apple-t2.md). Their firmware has ACPI S3 and no S0ix. Before kernel patches 9101
 # and 9102, every wake from S3 waited 7.7 s for the Thunderbolt controller, and nothing told Android to turn the screen on.
-#   screen_off (default, auto)  hold a kernel wake lock (gbos_t2_nosleep): the screen goes off, the CPUs idle, no S3
-#   s3, deep                    real S3. Needs both patches in the running kernel and Android listening to "Power Button"
+#   auto (default), s3, deep    real S3. Needs both patches in the running kernel and Android listening to "Power Button"
 #                               (gbos_t2_s3_wake); otherwise screen_off, because the screen would stay dark after the first sleep
+#   screen_off                  hold a kernel wake lock (gbos_t2_nosleep): the screen goes off, the CPUs idle, no S3
 #   s2idle                      suspend with s2idle (experimental; writes /sys/power/mem_sleep)
 #   off                         the kernel's S3 as it is, nothing else changed (to compare)
 gbos_t2_no_s3() {
@@ -1274,7 +1275,7 @@ gbos_t2_sleep_config() {
   gbos_t2_sleep_diag
   _t2s_mode=${T2_SLEEP:-auto}
   case "$_t2s_mode" in
-    auto|screen_off)
+    screen_off)
       gbos_t2_no_s3
       log "hook: apple t2 sleep: holding kernel wake lock gbos_t2_nosleep (T2_SLEEP=$_t2s_mode; screen-off idle, no ACPI S3)"
       ;;
@@ -1285,7 +1286,7 @@ gbos_t2_sleep_config() {
       GBOS_T2_SLEEP_BOOT="    write /sys/power/mem_sleep s2idle"
       log "hook: apple t2 sleep: mem_sleep=s2idle (T2_SLEEP=s2idle; experimental)"
       ;;
-    s3|deep)
+    auto|s3|deep)
       if [ "${GBOS_T2_S3_WAKE:-}" != 1 ]; then
         gbos_t2_no_s3
         log "hook: apple t2 sleep: T2_SLEEP=$_t2s_mode NOT applied, screen-off idle instead: this kernel has no button.user_wake_only (patch 9102)"
@@ -1301,7 +1302,7 @@ gbos_t2_sleep_config() {
       ;;
     *)
       gbos_t2_no_s3
-      log "hook: apple t2 sleep: T2_SLEEP='$_t2s_mode' unknown, defaulting to screen_off (gbos_t2_nosleep)"
+      log "hook: apple t2 sleep: T2_SLEEP='$_t2s_mode' unknown, using screen_off (gbos_t2_nosleep)"
       ;;
   esac
 }
