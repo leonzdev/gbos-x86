@@ -2,7 +2,10 @@
 # Host tests for Apple T2 Option A sleep guard (gbos_t2_sleep_config in usb/hook.sh):
 # - No-op on non-T2 hardware (no PCI 106b:1801)
 # - Holds gbos_t2_nosleep wake lock by default (unset / auto / screen_off) on Apple T2
-# - Supports T2_SLEEP=s2idle, T2_SLEEP=s3/deep/off, and falls back safely on unknown values
+# - Supports T2_SLEEP=s2idle and T2_SLEEP=off, and falls back safely on unknown values
+# - T2_SLEEP=s3/deep: real S3 only if a person's wake can turn the screen on (kernel patch 9102 and Android listening to "Power Button"),
+#   otherwise screen_off
+# - SLEEP_DIAG=1 on a T2 Mac: suspend timings and the firmware's ACPI tables in the logs
 # - Wired into usb/hook.sh ("on boot") and documented in usb/gbos.cfg
 set -eu
 
@@ -12,15 +15,24 @@ trap 'rm -rf "$T"' EXIT HUP INT TERM
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
 
-sed -n '/^gbos_t2_sleep_config() {/,/^}/p' "$ROOT/usb/hook.sh" > "$T/fn.sh"
-[ -s "$T/fn.sh" ] || fail "gbos_t2_sleep_config missing"
-. "$T/fn.sh"
+for f in gbos_t2_mac gbos_t2_s3_wake gbos_ignore_input_devices gbos_t2_no_s3 gbos_t2_sleep_diag gbos_t2_sleep_config; do
+  sed -n "/^$f() {/,/^}/p" "$ROOT/usb/hook.sh" > "$T/fn.sh"
+  [ -s "$T/fn.sh" ] || fail "$f missing"
+  . "$T/fn.sh"
+done
 
 log() { echo "$*" >> "$T/log"; }
 SYSFS=$T/sys
+L=$T/logs
+NEWROOT=$T/new
+GBOS_INPUT_IGNORE_DIR=$T/dev-input
+XML=$NEWROOT/vendor/etc/excluded-input-devices.xml
+mount() { [ "$1" = --bind ] || return 1; ln -f "$2" "$3"; }	# the test reads the result where Android would
 
 setup_sysfs() {
-  rm -rf "$T/sys"
+  rm -rf "$T/sys" "$T/new" "$T/dev-input" "$T/logs"
+  mkdir -p "$NEWROOT/vendor/etc" "$L"
+  printf '%s\n' '<!-- ignore ACPI Power Button' '     - duplicated events -->' '<devices>' '    <device name="Power Button"/>' '</devices>' > "$XML"
   mkdir -p "$T/sys/bus/pci/devices" "$T/sys/power"
   : > "$T/sys/power/wake_lock"
   printf 's2idle [deep]\n' > "$T/sys/power/mem_sleep"
@@ -32,7 +44,11 @@ add_pci() {
   printf '%s\n' "$3" > "$T/sys/bus/pci/devices/$1/device"
 }
 
-run() { rm -f "$T/log"; : > "$T/log"; gbos_t2_sleep_config; }
+add_s3_fix() { mkdir -p "$T/sys/module/button/parameters"; echo N > "$T/sys/module/button/parameters/user_wake_only"; }
+
+# The order of hook.sh: the wake switch, Android's input exclusions, the sleep mode.
+run() { rm -f "$T/log"; : > "$T/log"; gbos_t2_s3_wake; gbos_ignore_input_devices; gbos_t2_sleep_config; }
+wake_switch() { cat "$T/sys/module/button/parameters/user_wake_only"; }
 
 # 1. Non-T2 PC: completely untouched regardless of T2_SLEEP.
 setup_sysfs
@@ -71,16 +87,93 @@ T2_SLEEP=s2idle run
 grep -qx 's2idle' "$T/sys/power/mem_sleep" || fail "s2idle did not write mem_sleep"
 ok "Apple T2 T2_SLEEP=s2idle"
 
-# 5. T2_SLEEP=s3 / deep / off -> allows ACPI S3, no wake lock, no mem_sleep override.
-for m in s3 deep off; do
+# 5. T2_SLEEP=off -> the kernel's S3 as it is: no wake lock, no mem_sleep override, no wake switch, Google's exclusions.
+setup_sysfs
+add_pci 0000:01:00.1 0x106b 0x1801
+add_s3_fix
+T2_SLEEP=off run
+[ -z "$GBOS_T2_SLEEP_BOOT" ] || fail "off set rc line: '$GBOS_T2_SLEEP_BOOT'"
+[ ! -s "$T/sys/power/wake_lock" ] || fail "off wrote wake_lock"
+[ "$(wake_switch)" = N ] && grep -q '"Power Button"' "$XML" || fail "off changed the wake handling"
+grep -q 'wake lock disabled' "$T/log" || fail "off log: $(cat "$T/log")"
+ok "Apple T2 T2_SLEEP=off: kernel S3 untouched"
+
+# 5a. T2_SLEEP=s3 / deep with the kernel fix -> S3, the wake switch on, Android listens to "Power Button".
+for m in s3 deep; do
   setup_sysfs
   add_pci 0000:01:00.1 0x106b 0x1801
+  add_s3_fix
   T2_SLEEP=$m run
   [ -z "$GBOS_T2_SLEEP_BOOT" ] || fail "$m set rc line: '$GBOS_T2_SLEEP_BOOT'"
   [ ! -s "$T/sys/power/wake_lock" ] || fail "$m wrote wake_lock"
-  grep -q 'wake lock disabled' "$T/log" || fail "$m log: $(cat "$T/log")"
+  [ "$(wake_switch)" = 1 ] || fail "$m did not turn user_wake_only on"
+  ! grep -q '"Power Button"' "$XML" || fail "$m: Android still ignores the power button: $(cat "$XML")"
+  [ "$(grep -c '<devices>\|</devices>' "$XML")" = 2 ] || fail "$m broke the exclusion list: $(cat "$XML")"
+  grep -q 'ACPI S3 on' "$T/log" || fail "$m log: $(cat "$T/log")"
 done
-ok "Apple T2 T2_SLEEP=s3|deep|off: allows ACPI S3"
+ok "Apple T2 T2_SLEEP=s3|deep with the kernel fix: S3, and a person's wake reaches Android"
+
+# 5b. s3 keeps the user's own exclusions.
+setup_sysfs
+add_pci 0000:01:00.1 0x106b 0x1801
+add_s3_fix
+T2_SLEEP=s3 IGNORE_INPUT_DEVICES='2.4G Receiver' run
+grep -q '"2.4G Receiver"' "$XML" && ! grep -q '"Power Button"' "$XML" || fail "s3 + IGNORE_INPUT_DEVICES: $(cat "$XML")"
+ok "s3 together with IGNORE_INPUT_DEVICES"
+
+# 5c. s3 without a way to turn the screen on again must not sleep: kernel without the fix, unknown exclusion list, or the power button
+#     excluded by the user.
+held() {
+  [ "$GBOS_T2_SLEEP_BOOT" = "    write /sys/power/wake_lock gbos_t2_nosleep" ] || fail "$1: rc line '$GBOS_T2_SLEEP_BOOT'"
+  grep -qx 'gbos_t2_nosleep' "$T/sys/power/wake_lock" || fail "$1: no wake lock"
+  grep -q 'NOT applied' "$T/log" || fail "$1 log: $(cat "$T/log")"
+}
+setup_sysfs
+add_pci 0000:01:00.1 0x106b 0x1801
+T2_SLEEP=s3 run
+held "kernel without user_wake_only"
+grep -q '"Power Button"' "$XML" || fail "power button un-ignored although every clock alarm would then light the screen"
+setup_sysfs
+add_pci 0000:01:00.1 0x106b 0x1801
+add_s3_fix
+echo '<devices><device name="Power Button"/></devices>' > "$XML"
+T2_SLEEP=s3 run
+held "unknown exclusion list"
+setup_sysfs
+add_pci 0000:01:00.1 0x106b 0x1801
+add_s3_fix
+T2_SLEEP=s3 IGNORE_INPUT_DEVICES='Power Button' run
+held "power button excluded by the user"
+ok "s3 falls back to screen_off when nothing could turn the screen on again"
+
+# 5d. Any other mode, and any other machine, leaves the switch and Google's list alone.
+for m in auto screen_off s2idle; do
+  setup_sysfs
+  add_pci 0000:01:00.1 0x106b 0x1801
+  add_s3_fix
+  T2_SLEEP=$m run
+  [ "$(wake_switch)" = N ] && grep -q '"Power Button"' "$XML" || fail "$m changed the wake handling"
+done
+setup_sysfs
+add_pci 0000:00:02.0 0x8086 0x9a49
+add_s3_fix
+T2_SLEEP=s3 run
+[ "$(wake_switch)" = N ] && grep -q '"Power Button"' "$XML" && [ -z "$GBOS_T2_SLEEP_BOOT" ] && [ ! -s "$T/log" ] || fail "non-T2 PC touched by T2_SLEEP=s3"
+ok "other modes and other machines: wake handling untouched"
+
+# 5e. SLEEP_DIAG=1 on a T2 Mac: timings on, ACPI tables saved. Not without it.
+for d in 1 0; do
+  setup_sysfs
+  add_pci 0000:01:00.1 0x106b 0x1801
+  add_s3_fix
+  echo 0 > "$T/sys/power/pm_print_times"; echo 0 > "$T/sys/power/pm_debug_messages"
+  mkdir -p "$T/sys/firmware/acpi/tables/data"
+  for t in DSDT SSDT1 SSDT2 FACP; do echo $t > "$T/sys/firmware/acpi/tables/$t"; done
+  T2_SLEEP=s3 SLEEP_DIAG=$d run
+  [ "$(cat "$T/sys/power/pm_print_times")$(cat "$T/sys/power/pm_debug_messages")" = $d$d ] || fail "SLEEP_DIAG=$d timings"
+  [ "$(ls "$L/acpi" 2>/dev/null | tr '\n' ' ')" = "$([ $d = 0 ] || echo 'DSDT SSDT1 SSDT2 ')" ] || fail "SLEEP_DIAG=$d tables: $(ls "$L/acpi")"
+done
+ok "SLEEP_DIAG=1: suspend timings and ACPI tables"
 
 # 6. Unknown T2_SLEEP value -> falls back safely to screen_off.
 setup_sysfs
@@ -106,6 +199,8 @@ case "$GBOS_T2_SLEEP_BOOT" in *'$'*) fail "init.rc line contains \$" ;; esac
 # 9. hook.sh wiring & gbos.cfg documentation.
 H=$ROOT/usb/hook.sh
 grep -q '^  gbos_t2_sleep_config$' "$H" || fail "gbos_t2_sleep_config not called in hook.sh"
+awk '/^gbos_t2_s3_wake$/ { a = NR } /^gbos_ignore_input_devices$/ { b = NR } END { exit !(a && b && a < b) }' "$H" \
+  || fail "gbos_t2_s3_wake must run before gbos_ignore_input_devices"
 awk '/^on boot$/ { b=1; next } /^on / { b=0 } b && /^\$GBOS_T2_SLEEP_BOOT$/ { f=1 } END { exit !f }' "$H" \
   || fail "\$GBOS_T2_SLEEP_BOOT not wired under 'on boot'"
 grep -q '^#T2_SLEEP=screen_off$' "$ROOT/usb/gbos.cfg" || fail "T2_SLEEP not documented in usb/gbos.cfg"
