@@ -14,6 +14,7 @@ Support for Apple Intel Macs with the T2 Security Chip, verified on a **MacBook 
 | Bluetooth | Working | `hci0` (`BCM4355C1` UART) |
 | Speakers & volume control | Working | `t2bce_audio` software ring adapter (`kernel/t2linux/patch_t2audio_pcm.py`) |
 | Google Play Store updates | Working | Works once Wi-Fi connects and User 10 GMS check-in completes |
+| YouTube in Chrome | Fix pending hardware test | Stops at ~42–45 s while the system time zone is GMT; set the real time zone in Settings (see [Next Steps](#next-steps-in-priority-order), item 2) |
 | Sleep / wake | Workaround pending hardware test | Option A (`T2_SLEEP=screen_off` wake lock) implemented in `usb/hook.sh`; real ACPI S3 (Option B) not yet enabled |
 | 3.5 mm headphone jack / internal mic / webcam / Touch ID | Not yet verified | Audio PCM/jack routes are wired (`Codec Output`, `Digital Mic`); Touch ID has no Linux driver |
 
@@ -173,6 +174,8 @@ Eject and unplug the USB stick:
 ### Next Steps (In Priority Order)
 
 #### 1. Verify Option A Sleep Guard on Hardware
+> **Not installed yet** as far as the stick's logs show: the last Update attempt (stick `boot-3`, 2027-01-01 01:10 UTC) registered `11` at the menu instead of `1`, so it ended with `Cancelled. Nothing was written.`
+
 1. Apply the updated `usb/hook.sh` and `usb/gbos.cfg` to the internal SSD (boot the USB stick → menu `2 → 1 (Update)`, or copy `hook.sh` onto `GBOSSYS/gbos/` from macOS).
 2. Confirm in `logs/boot-N/stage0-dmesg.txt`:
    - `hook: apple t2 sleep: holding kernel wake lock gbos_t2_nosleep (T2_SLEEP=auto; screen-off idle, no ACPI S3)`
@@ -181,13 +184,21 @@ Eject and unplug the USB stick:
    - Pressing any key, tapping the trackpad, or opening the lid wakes the screen instantaneously, with keyboard and Caps Lock working.
    - `kmsg.log` has zero `PM: suspend entry (deep)` entries.
 
-#### 2. Diagnose YouTube Video Playback Stopping at ~42–44 s
-- **What internal SSD `boot-4` (`DEBUG_LOGS=1`) and `boot-3` already proved/ruled out:**
-  - In `boot-4/logcat.txt.06`, Chrome (`ChromeTabbedActivity`) played a 9.3 s pre-clip then the video from `19:52:57.837` (`position=199 ms`) → `19:53:37.503` (`position=39765 ms`) → `19:53:43.127` (~45.3 s into the video), at which point Chrome cleanly called `AAudioStream_requestStop(s#1)` (`2,200,690` frames delivered) and destroyed its `MediaSession`.
-  - **Ruled out:** `crash.txt` is 0 bytes; zero native crashes (`SIGSEGV`/`SIGILL`/`SIGABRT`); Chrome browser/GPU/renderer PIDs (`5776`/`6554`/`9738`) all stayed alive until tab close; `t2bce_audio` + `dras` ran continuously for 55.4 s with zero XRUNs or errors (`boot-3` also had 5 clean opens); `i915`/Vulkan logged zero errors; Chrome did not invoke Android `MediaCodec`/`c2-cros-codecs-service` (`pid 2904`) at all.
-- **How to capture the exact failure on the next boot:**
-  1. Open a second Chrome tab to **`chrome://media-internals`** → **Players**, play a YouTube video until it stops around 42–44 s, and record the exact `error` / `PIPELINE_ERROR_*` / `kMediaError` entry (plus **Stats for nerds** → codec `vp9`/`av01`/`avc1` and exact on-screen message).
-  2. A/B tests in Chrome: **Incognito window** (rules out extensions/cache/account flags) and toggling **`chrome://settings/system` → Use graphics acceleration when available** (isolates ANGLE/Vulkan decode/compositing vs. YouTube HTML5/SABR/UMP player rejection).
+#### 2. YouTube Stops at ~42–45 s: Cause Found (Time Zone), Confirm on the Laptop
+**Cause:** the laptop runs on **GMT**. YouTube's browser integrity check (BotGuard / PO token) refuses Chrome while its time zone is GMT/UTC: the server stops sending video about 24 s in, the player retries 10 times and then shows "Something went wrong. Refresh or try again later." Ads (a 60 s one played to the end) and other sites such as bilibili are not affected.
+
+**Why gbOS is on GMT:** `SKIP_SETUP=1` (the default) masks Google's SetupWizard, where a new device picks its time zone. There is no SIM to supply one, and the location-based detector (`GeoTimeZoneService`) connected in `boot-4` but never set one. Nothing here is specific to the T2 Mac, so other installs with the default `SKIP_SETUP=1` are probably on GMT too until someone sets the zone (only checked on this laptop).
+
+**To confirm (no USB stick needed):**
+1. Settings → System → Date & time: turn off the automatic time zone and pick the real one.
+2. Close Chrome completely, open it again and play a YouTube video past 1:00.
+3. If it still stops: right-click the video → **Copy debug info**, and save that text with the time zone shown in Settings.
+
+**Evidence:**
+- *Laptop:* `chrome://media-internals` shows the 60 s ad playing to the end and the main video destroyed after 44.98 s with no pipeline error, no pause and no buffer underrun. `boot-4` logs `No upcoming time zone offset change for GMT`, and NVMe boots 1–4 all stamp local time as `+0000`.
+- *Reproduced on a Mac in stock Chrome 159* (signed-out throwaway profiles): GMT/UTC stopped at 43–46 s in 4 of 4 runs, a real local zone played on in 4 of 4, including a profile that had just been refused under GMT (so clearing cookies should not be needed). Details: the time zone entry of 2026-12-31 in `HANDOFF.md`.
+
+**Open:** a durable fix in gbOS (nothing sets the time zone when setup is skipped). Not implemented yet.
 
 #### 3. Optional Future Work: Option B (Real ACPI S3 `deep` Sleep for Overnight Battery Life)
 `MacBookAir8,1` only advertises `S0 S3 S4 S5` (no `S0ix` Modern Standby), so `s2idle` does not match S3's standby battery life. To make real ACPI S3 (`T2_SLEEP=s3`) wake reliably later, three issues from `boot-2` & `boot-4` must be resolved together:
