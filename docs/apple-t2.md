@@ -15,7 +15,7 @@ Support for Apple Intel Macs with the T2 Security Chip, verified on a **MacBook 
 | Speakers & volume control | Working | `t2bce_audio` software ring adapter (`kernel/t2linux/patch_t2audio_pcm.py`) |
 | Google Play Store updates | Working | Works once Wi-Fi connects and User 10 GMS check-in completes |
 | YouTube in Chrome | Working | Needs the time zone set by hand, as on any gbOS86 laptop: [setup guide](setup.md#set-the-time-zone) |
-| Sleep / wake | Workaround pending hardware test | Option A (`T2_SLEEP=screen_off` wake lock) implemented in `usb/hook.sh`; real ACPI S3 (Option B) not yet enabled |
+| Sleep / wake | Pending hardware test | Default (`T2_SLEEP=screen_off`): the screen turns off, the Mac does not sleep. Real sleep (`T2_SLEEP=s3`, ACPI S3, kernel `#76`): tested in an emulator only |
 | 3.5 mm headphone jack / internal mic / webcam / Touch ID | Not yet verified | Audio PCM/jack routes are wired (`Codec Output`, `Digital Mic`); Touch ID has no Linux driver |
 
 ---
@@ -157,7 +157,8 @@ Eject and unplug the USB stick:
 - **`kernel/configure_whl.py` & `kernel/stage0_modules.txt`**: Enables `ACPI_SBS=y`, fixes `BRCMFMAC_PCIE`/`BRCMFMAC_USB` (`_y` instead of `_m`), adds `BT_HCIBCM4377` and T2 modules, and bundles `t2bce_{dma,core,vhci}` in stage0 so the internal keyboard/trackpad work at the boot menu and installer.
 - **`usb/stage0_init.sh` & `usb/hwdetect.sh`**: Explicitly loads `t2bce_core` → `t2bce_vhci`/`t2bce_audio`/`t2bce_ave` (BusyBox `modprobe` ignores `MODULE_SOFTDEP`) and preloads `brcmfmac-{wcc,bca,cyw}` (kernel `request_module` is disabled) when matching PCI IDs are present, plus waits for Apple T2 Audio (`106b:1803`).
 - **`usb/audio/gen_config.sh` & `usb/audio/jacks.sh`**: Recognizes `Digital Mic` and `"<card> Codec Output"` jack names for `Apple T2 Audio`.
-- **`usb/hook.sh` & `usb/gbos.cfg`**: Adds `gbos_t2_sleep_config()` (gated strictly on Apple T2 PCI `106b:1801`, configurable via `T2_SLEEP=screen_off|s2idle|s3`, default `screen_off`) holding kernel wake lock `gbos_t2_nosleep` at stage0 and under `on boot` in `gbos.rc`. Covered by `tools/test_t2_sleep.sh`.
+- **`kernel/t2linux/patches/9101-*` and `9102-*`** (gbOS86's own, GPL-2.0): make ACPI S3 usable. 9101 keeps the Thunderbolt controller in D0 for S3, so waking does not wait 7.7 s for it. 9102 logs what ended each S3 sleep and adds `button.user_wake_only`: no `KEY_WAKEUP` after a clock alarm, after an aborted suspend, or while the lid is closed. Covered by `kernel/isa_emu_test/run_t2_s3_qemu.py`.
+- **`usb/hook.sh`, `usb/sleepdiag.sh` & `usb/gbos.cfg`**: `gbos_t2_sleep_config()` applies `T2_SLEEP`, only on Apple T2 Macs (PCI `106b:1801`). `screen_off` (default) holds the kernel wake lock `gbos_t2_nosleep`. `s3` allows real sleep if the kernel has patch 9102 and Android listens to "Power Button" again (the hook takes it off Google's ignore list); otherwise it falls back to `screen_off` and logs why. `s2idle` and `off` are for comparing. `SLEEP_DIAG=1` also logs each device's suspend and resume time and copies the ACPI tables to the boot's log folder. Covered by `tools/test_t2_sleep.sh`, `tools/test_sleepdiag.sh` and `tools/test_input_ignore.sh`.
 - **`usb/install.sh`**: Prefers `/gbos/EFI/gbos86/BOOTX64.EFI`, ignores the installer stick's own partitions (`findfs_not_stick`) so persistent USB sticks don't collide with dual-boot checks or skip `metadata.img`, skips `efibootmgr` on Apple hardware, skips APFS/HFS+ in the GRUB probe, and adds an NVMe GPT disk-ID serial fallback.
 
 ---
@@ -170,42 +171,66 @@ Eject and unplug the USB stick:
 
 - **Hardware-verified on internal NVMe dual-boot (`MacBookAir8,1`, kernel `#75`):** boot (fast via rEFInd without `earlycon=efifb`), `2560×1600` Intel UHD 615 hardware Vulkan + brightness, internal keyboard & Force Touch trackpad, battery percentage (`ACPI_SBS`), 2.4/5 GHz Wi-Fi (`BCM4355` firmware + `brcmfmac.feature_disable=0x82000`), Bluetooth (`hci0`), speakers + volume control (`t2bce_audio` `S16_LE` → `S24_LE` adapter), Google Play Store updates, and YouTube in Chrome once the time zone is set (confirmed 2026-12-31).
 - **Implemented & host-tested, pending hardware verification:**
-  - **Option A sleep guard (`T2_SLEEP=screen_off`, default on Apple T2):** `gbos_t2_sleep_config()` in `usb/hook.sh` holds kernel wake lock `gbos_t2_nosleep` so Android turns the display/backlight off and idles CPUs without entering ACPI S3. Passing `tools/test_t2_sleep.sh` (`T2_SLEEP_TEST_PASS`) and `busybox ash -n`.
-- **Host tests passing on this branch:** `tools/test_t2_sleep.sh`, `tools/test_virtual_lid.sh`, `tools/test_audio_config.sh` (139/139), `tools/test_wait_devices.sh` (15/15), `tools/test_cfg_editor.sh` (20 tagged options intact), and clean/idempotent `kernel/t2linux/apply.sh` check against untouched AOSP commit `3938c8d9`.
+  - **Real S3 sleep (`T2_SLEEP=s3`, kernel `#76`):** see Next Steps 1.
+  - **Screen-off guard (`T2_SLEEP=screen_off`, the default on Apple T2):** holds the kernel wake lock `gbos_t2_nosleep`, so the screen turns off and the CPUs idle without ACPI S3.
+- **Host tests passing on this branch:** `tools/test_t2_sleep.sh`, `test_sleepdiag.sh`, `test_input_ignore.sh`, `test_virtual_lid.sh` and `test_wait_devices.sh` on the Mac; `test_t2_sleep.sh`, `test_input_ignore.sh` and `test_wait_devices.sh` also with the stick's busybox `ash`; `tools/test_audio_config.sh` (139/139) in Linux; `tools/test_cfg_editor.sh` 54 of 55 in a VM (the one failure compares `diff` output, which busybox prints in another format; the commit before this work fails it too). Kernel `#76`: `kernel/isa_emu_test/run_t2_s3_qemu.py`, `run_qemu.py` and `run_ksu_qemu.py` pass, and the T2, Thunderbolt, Wi-Fi and Bluetooth modules built for `#75` load the same way on both kernels. `kernel/t2linux/apply.sh` applies cleanly to AOSP commit `3938c8d9` up to step 6 (checked before this work); step 7's two patches match the tree `#76` was built from.
   - *(Note: `tools/test_build_lists.sh` currently has a pre-existing upstream failure on `ipu7hal` from `6a6ba3b`.)*
 
 ### Next Steps (In Priority Order)
 
-#### 1. Verify Option A Sleep Guard on Hardware
-> **Not installed yet** as far as the stick's logs show: the last Update attempt (stick `boot-3`, 2027-01-01 01:10 UTC) registered `11` at the menu instead of `1`, so it ended with `Cancelled. Nothing was written.`
+#### 1. Test Real S3 Sleep on the Laptop (`T2_SLEEP=s3`, Kernel `#76`)
+`MacBookAir8,1` has `S0 S3 S4 S5` and no `S0ix`, so only S3 gives real standby battery life.
 
-1. Apply the updated `usb/hook.sh` and `usb/gbos.cfg` to the internal SSD (boot the USB stick → menu `2 → 1 (Update)`, or copy `hook.sh` onto `GBOSSYS/gbos/` from macOS).
-2. Confirm in `logs/boot-N/stage0-dmesg.txt`:
-   - `hook: apple t2 sleep: holding kernel wake lock gbos_t2_nosleep (T2_SLEEP=auto; screen-off idle, no ACPI S3)`
-3. Let the screen time out (or close and reopen the lid) and verify:
-   - Display + backlight turn off cleanly.
-   - Pressing any key, tapping the trackpad, or opening the lid wakes the screen instantaneously, with keyboard and Caps Lock working.
-   - `kmsg.log` has zero `PM: suspend entry (deep)` entries.
+What was wrong, from the 34 S3 sleeps in the logs of NVMe `boot-2` and `boot-4`:
 
-#### 2. Optional Future Work: Option B (Real ACPI S3 `deep` Sleep for Overnight Battery Life)
-`MacBookAir8,1` only advertises `S0 S3 S4 S5` (no `S0ix` Modern Standby), so `s2idle` does not match S3's standby battery life. To make real ACPI S3 (`T2_SLEEP=s3`) wake reliably later, three issues from `boot-2` & `boot-4` must be resolved together:
-1. **Un-exclude ACPI `"Power Button"` on Apple T2:** Google's `/vendor/etc/excluded-input-devices.xml` causes `EventHub` to ignore both `/dev/input/event1` (`PWRB`) and `/dev/input/event3` (`PWRF`). Verify on hardware whether a short press while awake fires both devices (deduplicate if needed).
-2. **Filter dark-wake `KEY_WAKEUP` events:** Android wakes S3 ~10–20×/hour for alarms/Play Store; Linux's ACPI button driver emits `KEY_WAKEUP` on `event1`/`event3` on every resume. Add a lightweight kernel input filter (cf. `docs/peer-audit-2026-12-06.md` item #8, `gbos_wakefilter.ko`) so background wakes don't flash the screen on.
-3. **Investigate the ~7.7 s `xhci_hcd 0000:06:00.0` resume stall:** `0000:06:00.0` (Intel Titan Ridge `8086:15ec`) hits `xHC error in resume, USBSTS 0x401, Reinit` on every S3 resume while Thunderbolt NHI `0000:05:00.0` (`8086:15eb`) has no driver bound (`pm_async=off` makes the stall synchronous). Test enabling `CONFIG_USB4=m` (`thunderbolt.ko`) to see if proper router PM eliminates the stall. Also note `t2bce_vhci` (`bce_vhci_mark_stateful_reset_ports`) intentionally resets `usb 5-5` (keyboard/trackpad) on stateful resume (~0.5–1 s reconnect blip).
+| Problem | Cause | Fix |
+|---|---|---|
+| Every wake took 10.2–10.7 s | 7.7 s of it is one gap in the kernel's `noirq` resume phase, where the PCI core powers devices up again. On a MacBookPro16,1 an ACPI trace showed the Thunderbolt controller's `_PS0` methods waiting there for a mailbox that never answers after S3 ([linux-t2-patches PR 78](https://github.com/t2linux/linux-t2-patches/pull/78)). **Not yet proven for this Mac.** | Patch 9101: the NHI (`0000:05:00.0`, `8086:15eb`) and the two ports above it stay in D0 for S3, so neither `_PS3` nor `_PS0` runs |
+| The screen stayed dark after a wake | The kernel's "Power Button" devices send `KEY_WAKEUP` after every sleep, but Google's `/vendor/etc/excluded-input-devices.xml` makes Android ignore them | `hook.sh` takes "Power Button" off that list, only with `T2_SLEEP=s3` and patch 9102 |
+| The Mac also wakes by itself (`boot-4` has 20 wakes in an hour) | Clock alarms of Android's. At least seven of them, the 2nd to the 8th, are its network client's retry timer: those sleeps double (5, 15, 30, 62, 117, 246, 522 s) and a DHCP request follows each | Patch 9102: such a wake sends no `KEY_WAKEUP`, so the screen stays off and Android goes back to sleep |
+
+Earlier notes blamed the Thunderbolt xHCI (`0000:06:00.0`) and a missing NHI driver. Both were wrong: in all 34 wakes the gap is over before the xHCI driver resumes (its `USBSTS 0x401, Reinit` only says that S3 cut its power), and `thunderbolt.ko` is bound to the NHI on every boot.
+
+**On the stick since 2026-12-31:** kernel `#76` in `EFI/gbos86/`, `#75` in `EFI/gbos86-75/` (boot entry 4), the new `hook.sh` and `sleepdiag.sh`, and `T2_SLEEP=s3` and `SLEEP_DIAG=1` in `gbos.cfg`.
+
+**On the laptop:**
+1. Start the stick (entry 1 is kernel `#76`), then press `2` (Install or update) and `1` (Update). If `#76` does not start, nothing has been written: start the laptop from its own disk, or use entry 4 (`#75`) on the stick.
+2. Start the laptop from its own disk. Let it sleep for a minute, then wake it: once by opening the lid, once with a key, once with the power button. The screen should come on after about 3 s (an estimate).
+3. Leave it asleep for 10 minutes or more with the lid open. The screen must stay dark.
+4. After a wake, check Wi-Fi, Bluetooth, sound, keyboard, trackpad and a USB-C device. While awake, press the power button once: the screen must go off and stay off.
+5. Start the stick again and press `2`, then `3` (Only save its logs).
+
+**In the logs** (`nvme-logs`):
+- `stage0-dmesg.txt`: `hook: apple t2 sleep: ACPI S3 on (T2_SLEEP=s3)`. `NOT applied` instead means it fell back to `screen_off`; the line says why.
+- `kmsg.log`: `quirk: Thunderbolt controller stays in D0 for S3` at every sleep, `S3 wake source:` after it, and the time from `Low-level resume complete` to `PM: suspend exit` (was 10.2–10.7 s).
+- If the gap is still there, the per-device times in `kmsg.log` (first 5 sleeps) name the device, and `acpi/` has the methods it runs. Those tables are Apple's: never commit them.
+
+**Still unknown:**
+- Whether Apple's firmware leaves the clock alarm's status bit readable. If not, alarms are logged as `not named by PM1`, count as a person, and light the screen while the lid is open.
+- Whether one press of the power button reaches Android twice (the Mac has two such devices, `PWRB` and `PWRF`).
+
+To go back: `T2_SLEEP=screen_off` in `gbos.cfg`. If all of it works, decide whether `auto` should mean `s3` on T2 Macs.
+
+#### 2. If S3 Does Not Work: Verify the Screen-Off Guard
+Set `T2_SLEEP=screen_off`, update, and check that the screen turns off, that any key, the trackpad or the lid wakes it at once, and that `kmsg.log` has no `PM: suspend entry (deep)`. `stage0-dmesg.txt` must say `hook: apple t2 sleep: holding kernel wake lock gbos_t2_nosleep`. It has never run on the laptop: the last Update attempt (stick `boot-3`) ended with `Cancelled. Nothing was written.`
 
 #### 3. Remaining Untested Peripherals
 - 3.5 mm headphone jack (`Codec Output`, jack name `Apple T2 Audio Codec Output`), internal microphone (`Digital Mic`), FaceTime HD webcam (`05ac:8514`, `uvcvideo`), and optional `volume_curves.xml` tuning if desired later.
 
 #### 4. Upstream PR Plan (`linuxkid473/gbos-x86`)
 The maintainer/user prefers **separate, focused PRs** rather than one large branch PR:
-1. **PR 1 (Kernel):** `kernel/t2linux/{apply.sh,patch_t2audio_pcm.py,patches/}`, `kernel/configure_whl.py`, `kernel/stage0_modules.txt` (including the CVE-2026-161710 Apple EFI fix).
-2. **PR 2 (Runtime & Audio/Sleep):** `usb/stage0_init.sh`, `usb/hwdetect.sh`, `usb/audio/{gen_config.sh,jacks.sh}`, `usb/hook.sh` (`T2_SLEEP`), `usb/gbos.cfg`, `tools/test_t2_sleep.sh`, plus the T2 cases in `tools/test_audio_config.sh` and `tools/test_wait_devices.sh`.
+1. **PR 1 (Kernel):** `kernel/t2linux/{apply.sh,patch_t2audio_pcm.py,patches/}`, `kernel/configure_whl.py`, `kernel/stage0_modules.txt` (including the CVE-2026-161710 Apple EFI fix), and the S3 test `kernel/isa_emu_test/{aml.py,run_t2_s3_qemu.py,t2_s3_mod/}`.
+2. **PR 2 (Runtime & Audio/Sleep):** `usb/stage0_init.sh`, `usb/hwdetect.sh`, `usb/audio/{gen_config.sh,jacks.sh}`, `usb/hook.sh` (`T2_SLEEP`), `usb/sleepdiag.sh`, `usb/gbos.cfg`, `tools/test_t2_sleep.sh`, `tools/test_sleepdiag.sh`, plus the T2 cases in `tools/test_audio_config.sh` and `tools/test_wait_devices.sh`.
 3. **PR 3 (Dual-boot Installer):** `usb/install.sh` (`findfs_not_stick`, `/gbos/EFI/gbos86/BOOTX64.EFI` preference, Apple `efibootmgr` skip, APFS skip, NVMe GPT disk-ID serial fallback).
 4. **PR 4 (Docs):** `docs/apple-t2.md` and `HANDOFF.md` (or fold into PR 2).
 5. **Setup guide:** `docs/setup.md` and its README links are not Mac-specific and do not depend on the PRs above, except for the guide's link to `docs/apple-t2.md`.
 
 ### Local Build & Artifact Notes (Mac Host)
 - The kernel (`6.18.21-gbos-whl` `#75`) was built in Docker (`gbos-kbuild`, volume `gbos-ksrc`, Clang 22 at `/build/inputs/clang-r584948{b,c}/bin/clang-22`).
+- Kernel `#76` = `#75` + patches 9101 and 9102, same `.config`. Only the symbol `acpi_s3_user_wake` is new, so the modules built for `#75` load. In the volume: `/build/out` is `#76`, `/build/keep-75/` has `#75`'s `bzImage`, `.config` and symbol tables.
+- **Emulator test of the S3 patches:** `kernel/isa_emu_test/t2_s3_mod/build.sh /tmp/t2_s3_mod.ko`, then `python3 kernel/isa_emu_test/run_t2_s3_qemu.py <bzImage> /tmp/t2_s3_mod.ko` (about a minute; `T2_S3_TEST_PASS`). `#75` fails it with the stall and the unwanted wake key; `#76` passes.
+- **Do not run `tools/deploy_stick.sh` for this Mac's stick.** It would replace `gbos/kmod/{btusb,btrtl,btintel}.ko`, which belong to this Mac's kernel, with the release kernel's. Copy single files and compare them after a remount.
+- On a Mac host, run `tools/test_cfg_editor.sh` in a Linux VM (it runs the stick's busybox) and `tools/test_audio_config.sh` in Linux (on macOS it searches all of `/System`).
 - Outside git, local backups exist for the hardware-verified `#75` `BOOTX64.EFI`/`t2bce_audio.ko` (`MacBookAir8,1-build-backup/`) and extracted Broadcom Wi-Fi firmware (`MacBookAir8,1-brcm-firmware/`) in the parent directory alongside this repo.
 - **Always read FAT32 logs safely** (`LC_ALL=C dd conv=noerror,sync | LC_ALL=C tr -d '\000'`) and `sync && diskutil eject` before unplugging USB media.
 
