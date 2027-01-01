@@ -50,6 +50,9 @@ sudo dd if=dist/gbOS86-*.img of=/dev/rdiskN bs=4m status=progress
 ```
 Boot the laptop from the stick (**F12** at the logo, Secure Boot off).
 
+Then follow the [setup guide](docs/setup.md). gbOS86 skips Google's setup wizard, so you set the time zone and add your account
+yourself. Until the time zone is set, YouTube videos stop after about 45 seconds.
+
 `./build.sh --dry-run` shows what it would download (Google's 7.7 GB image, ~1 MB busybox, 14 MB of kernel modules and 70 MB of firmware
 from this repo's [release](https://github.com/linuxkid473/gbos-x86/releases)). It streams only the six partitions it needs out of
 Google's zip, so the 19 GB disk image inside is never unpacked. Allow 30 to 60 minutes, mostly the download. Forty-one machines have been
@@ -443,6 +446,10 @@ menu **2**, then **3 (Only save its logs)** (or 1 to update too), and read `gbos
 how the previous boot's shutdown step ended, a read-only `fsck.fat -n` when it was not clean, see `usb/stick_fat.sh`), `fat-shutdown.txt`
 (the shutdown watcher: armed at boot; failures, with what was still writing, appended at shutdown), and `pstore-prev/`.
 FAT has no journal: always shut down from Android's power menu, not the physical power button.
+
+### YouTube stops after about 45 seconds
+"Something went wrong. Refresh or try again later." on every video, while ads and other sites play: the laptop is still on GMT. Set
+your real time zone in Settings → System → Date & time and reopen Chrome. Why: [setup guide](docs/setup.md#set-the-time-zone).
 
 ### Play Store closes a second or two after opening
 If `logcat | grep com.android.vending` (rooted terminal) shows the Store being killed in a loop with

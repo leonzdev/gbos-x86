@@ -14,13 +14,16 @@ Support for Apple Intel Macs with the T2 Security Chip, verified on a **MacBook 
 | Bluetooth | Working | `hci0` (`BCM4355C1` UART) |
 | Speakers & volume control | Working | `t2bce_audio` software ring adapter (`kernel/t2linux/patch_t2audio_pcm.py`) |
 | Google Play Store updates | Working | Works once Wi-Fi connects and User 10 GMS check-in completes |
-| YouTube in Chrome | Fix pending hardware test | Stops at ~42–45 s while the system time zone is GMT; set the real time zone in Settings (see [Next Steps](#next-steps-in-priority-order), item 2) |
+| YouTube in Chrome | Working | Needs the time zone set by hand, as on any gbOS86 laptop: [setup guide](setup.md#set-the-time-zone) |
 | Sleep / wake | Workaround pending hardware test | Option A (`T2_SLEEP=screen_off` wake lock) implemented in `usb/hook.sh`; real ACPI S3 (Option B) not yet enabled |
 | 3.5 mm headphone jack / internal mic / webcam / Touch ID | Not yet verified | Audio PCM/jack routes are wired (`Codec Output`, `Digital Mic`); Touch ID has no Linux driver |
 
 ---
 
 ## Manual Setup Steps
+
+These are only the steps specific to T2 Macs. Use them together with the general [setup guide](setup.md), which also covers what to do
+after the first start (time zone, Google account).
 
 ### 1. Disable Secure Boot & Allow External Boot (Once)
 1. Shut down the Mac, then power it on holding **`⌘R`** to enter **macOS Recovery**.
@@ -165,7 +168,7 @@ Eject and unplug the USB stick:
 
 ### Current State
 
-- **Hardware-verified on internal NVMe dual-boot (`MacBookAir8,1`, kernel `#75`):** boot (fast via rEFInd without `earlycon=efifb`), `2560×1600` Intel UHD 615 hardware Vulkan + brightness, internal keyboard & Force Touch trackpad, battery percentage (`ACPI_SBS`), 2.4/5 GHz Wi-Fi (`BCM4355` firmware + `brcmfmac.feature_disable=0x82000`), Bluetooth (`hci0`), speakers + volume control (`t2bce_audio` `S16_LE` → `S24_LE` adapter), and Google Play Store updates.
+- **Hardware-verified on internal NVMe dual-boot (`MacBookAir8,1`, kernel `#75`):** boot (fast via rEFInd without `earlycon=efifb`), `2560×1600` Intel UHD 615 hardware Vulkan + brightness, internal keyboard & Force Touch trackpad, battery percentage (`ACPI_SBS`), 2.4/5 GHz Wi-Fi (`BCM4355` firmware + `brcmfmac.feature_disable=0x82000`), Bluetooth (`hci0`), speakers + volume control (`t2bce_audio` `S16_LE` → `S24_LE` adapter), Google Play Store updates, and YouTube in Chrome once the time zone is set (confirmed 2026-12-31).
 - **Implemented & host-tested, pending hardware verification:**
   - **Option A sleep guard (`T2_SLEEP=screen_off`, default on Apple T2):** `gbos_t2_sleep_config()` in `usb/hook.sh` holds kernel wake lock `gbos_t2_nosleep` so Android turns the display/backlight off and idles CPUs without entering ACPI S3. Passing `tools/test_t2_sleep.sh` (`T2_SLEEP_TEST_PASS`) and `busybox ash -n`.
 - **Host tests passing on this branch:** `tools/test_t2_sleep.sh`, `tools/test_virtual_lid.sh`, `tools/test_audio_config.sh` (139/139), `tools/test_wait_devices.sh` (15/15), `tools/test_cfg_editor.sh` (20 tagged options intact), and clean/idempotent `kernel/t2linux/apply.sh` check against untouched AOSP commit `3938c8d9`.
@@ -184,37 +187,22 @@ Eject and unplug the USB stick:
    - Pressing any key, tapping the trackpad, or opening the lid wakes the screen instantaneously, with keyboard and Caps Lock working.
    - `kmsg.log` has zero `PM: suspend entry (deep)` entries.
 
-#### 2. YouTube Stops at ~42–45 s: Cause Found (Time Zone), Confirm on the Laptop
-**Cause:** the laptop runs on **GMT**. YouTube's browser integrity check (BotGuard / PO token) refuses Chrome while its time zone is GMT/UTC: the server stops sending video about 24 s in, the player retries 10 times and then shows "Something went wrong. Refresh or try again later." Ads (a 60 s one played to the end) and other sites such as bilibili are not affected.
-
-**Why gbOS is on GMT:** `SKIP_SETUP=1` (the default) masks Google's SetupWizard, where a new device picks its time zone. There is no SIM to supply one, and the location-based detector (`GeoTimeZoneService`) connected in `boot-4` but never set one. Nothing here is specific to the T2 Mac, so other installs with the default `SKIP_SETUP=1` are probably on GMT too until someone sets the zone (only checked on this laptop).
-
-**To confirm (no USB stick needed):**
-1. Settings → System → Date & time: turn off the automatic time zone and pick the real one.
-2. Close Chrome completely, open it again and play a YouTube video past 1:00.
-3. If it still stops: right-click the video → **Copy debug info**, and save that text with the time zone shown in Settings.
-
-**Evidence:**
-- *Laptop:* `chrome://media-internals` shows the 60 s ad playing to the end and the main video destroyed after 44.98 s with no pipeline error, no pause and no buffer underrun. `boot-4` logs `No upcoming time zone offset change for GMT`, and NVMe boots 1–4 all stamp local time as `+0000`.
-- *Reproduced on a Mac in stock Chrome 159* (signed-out throwaway profiles): GMT/UTC stopped at 43–46 s in 4 of 4 runs, a real local zone played on in 4 of 4, including a profile that had just been refused under GMT (so clearing cookies should not be needed). Details: the time zone entry of 2026-12-31 in `HANDOFF.md`.
-
-**Open:** a durable fix in gbOS (nothing sets the time zone when setup is skipped). Not implemented yet.
-
-#### 3. Optional Future Work: Option B (Real ACPI S3 `deep` Sleep for Overnight Battery Life)
+#### 2. Optional Future Work: Option B (Real ACPI S3 `deep` Sleep for Overnight Battery Life)
 `MacBookAir8,1` only advertises `S0 S3 S4 S5` (no `S0ix` Modern Standby), so `s2idle` does not match S3's standby battery life. To make real ACPI S3 (`T2_SLEEP=s3`) wake reliably later, three issues from `boot-2` & `boot-4` must be resolved together:
 1. **Un-exclude ACPI `"Power Button"` on Apple T2:** Google's `/vendor/etc/excluded-input-devices.xml` causes `EventHub` to ignore both `/dev/input/event1` (`PWRB`) and `/dev/input/event3` (`PWRF`). Verify on hardware whether a short press while awake fires both devices (deduplicate if needed).
 2. **Filter dark-wake `KEY_WAKEUP` events:** Android wakes S3 ~10–20×/hour for alarms/Play Store; Linux's ACPI button driver emits `KEY_WAKEUP` on `event1`/`event3` on every resume. Add a lightweight kernel input filter (cf. `docs/peer-audit-2026-12-06.md` item #8, `gbos_wakefilter.ko`) so background wakes don't flash the screen on.
 3. **Investigate the ~7.7 s `xhci_hcd 0000:06:00.0` resume stall:** `0000:06:00.0` (Intel Titan Ridge `8086:15ec`) hits `xHC error in resume, USBSTS 0x401, Reinit` on every S3 resume while Thunderbolt NHI `0000:05:00.0` (`8086:15eb`) has no driver bound (`pm_async=off` makes the stall synchronous). Test enabling `CONFIG_USB4=m` (`thunderbolt.ko`) to see if proper router PM eliminates the stall. Also note `t2bce_vhci` (`bce_vhci_mark_stateful_reset_ports`) intentionally resets `usb 5-5` (keyboard/trackpad) on stateful resume (~0.5–1 s reconnect blip).
 
-#### 4. Remaining Untested Peripherals
+#### 3. Remaining Untested Peripherals
 - 3.5 mm headphone jack (`Codec Output`, jack name `Apple T2 Audio Codec Output`), internal microphone (`Digital Mic`), FaceTime HD webcam (`05ac:8514`, `uvcvideo`), and optional `volume_curves.xml` tuning if desired later.
 
-#### 5. Upstream PR Plan (`linuxkid473/gbos-x86`)
+#### 4. Upstream PR Plan (`linuxkid473/gbos-x86`)
 The maintainer/user prefers **separate, focused PRs** rather than one large branch PR:
 1. **PR 1 (Kernel):** `kernel/t2linux/{apply.sh,patch_t2audio_pcm.py,patches/}`, `kernel/configure_whl.py`, `kernel/stage0_modules.txt` (including the CVE-2026-161710 Apple EFI fix).
 2. **PR 2 (Runtime & Audio/Sleep):** `usb/stage0_init.sh`, `usb/hwdetect.sh`, `usb/audio/{gen_config.sh,jacks.sh}`, `usb/hook.sh` (`T2_SLEEP`), `usb/gbos.cfg`, `tools/test_t2_sleep.sh`, plus the T2 cases in `tools/test_audio_config.sh` and `tools/test_wait_devices.sh`.
 3. **PR 3 (Dual-boot Installer):** `usb/install.sh` (`findfs_not_stick`, `/gbos/EFI/gbos86/BOOTX64.EFI` preference, Apple `efibootmgr` skip, APFS skip, NVMe GPT disk-ID serial fallback).
 4. **PR 4 (Docs):** `docs/apple-t2.md` and `HANDOFF.md` (or fold into PR 2).
+5. **Setup guide:** `docs/setup.md` and its README links are not Mac-specific and do not depend on the PRs above, except for the guide's link to `docs/apple-t2.md`.
 
 ### Local Build & Artifact Notes (Mac Host)
 - The kernel (`6.18.21-gbos-whl` `#75`) was built in Docker (`gbos-kbuild`, volume `gbos-ksrc`, Clang 22 at `/build/inputs/clang-r584948{b,c}/bin/clang-22`).
