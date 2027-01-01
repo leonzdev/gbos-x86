@@ -4,6 +4,7 @@
 #
 # Source: https://github.com/t2linux/linux-t2-patches (branch 6.18, commit
 # cd1458d7a43ff99f27bb93ac0e8268ee17e4e1cc, 2026-12-29), GPL-2.0, authors as in each patch.
+# 91xx are gbOS86's own patches (GPL-2.0), see the text at the top of each.
 #
 # Differences from upstream 6.18.x handled cleanly for AOSP android17-6.18 (6.18.21, commit 3938c8d9):
 #  - drivers/staging/{Kconfig,Makefile}: AOSP adds android/, so integrate t2bce directly instead of 1002.
@@ -288,3 +289,8 @@ fi
 # 6. Apple T2 Audio software PCM adapter: expose S32_LE/S16_LE and arbitrary period/buffer
 # sizes (required by Android's dras/tinyalsa HAL; avoids dras's left-justified S24_LE mismatch).
 python3 "$P/patch_t2audio_pcm.py" "$SRC"
+
+# 7. Real S3 sleep: no 7.7 s Thunderbolt stall on wake, and KEY_WAKEUP only for a person's wake (off until button.user_wake_only=1).
+# Test: kernel/isa_emu_test/run_t2_s3_qemu.py
+apply_once 9101-PCI-keep-the-Thunderbolt-controller-of-T2-Macs-in-D0-for-S3.patch
+apply_once 9102-ACPI-tell-a-persons-S3-wake-from-a-clock-alarm.patch
